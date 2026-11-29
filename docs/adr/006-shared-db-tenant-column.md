@@ -23,3 +23,6 @@ Tüm kiracılar tek veritabanı ve tek şemayı paylaşır; kiracıya ait her ta
 ## Sonuçlar
 - İzolasyon riski ADR-007'deki çok katmanlı önlemlerle yönetilir.
 - Her koleksiyonda `tenant` + sık filtrelenen alanlar için bileşik index zorunludur.
+
+## Durum notları
+- 2026-11-29: `tenants` koleksiyonuna iki seviyeli federasyon hiyerarşisi (`type`, `parent`) [ADR-022](022-single-federation-hierarchy.md) ile eklendi (Kabul). Pool model değişmiyor.

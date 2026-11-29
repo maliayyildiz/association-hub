@@ -3,10 +3,11 @@
 | Alan | Değer |
 |---|---|
 | Doküman | Software Architecture Document (SAD) + Teknoloji Kararları (ADR) |
-| Sürüm | v1.0 (Taslak) |
-| Tarih | 04.11.2026 |
+| Sürüm | v1.1 (Taslak) |
+| Tarih | 29.11.2026 (v1.0: 04.11.2026) |
 | Hazırlayan | Software Architect |
-| Dayandığı doküman | `dernek-platformu-spec.md` (PRD v1.0) |
+| Dayandığı doküman | `dernek-platformu-spec.md` (PRD v1.2) |
+| v1.1 değişikliği | ADR-022 (tek federasyon hiyerarşisi) ve ADR-023 (şablon kataloğu) işlendi: §3, §6.1, §6.3, §6.5 (yeni), §7, §10, §14, §16, §25, §26 |
 | Durum | İnceleme için hazır |
 
 > **Not:** Sürüm numaraları doküman yazıldığı tarihteki güncel kararlı (stable/LTS) sürümleri hedefler. Projeye başlarken her bağımlılığın en güncel kararlı sürümü kontrol edilmeli ve `package.json` içinde sabitlenmelidir.
@@ -114,10 +115,10 @@
 **Modül sınırları** (her biri `src/modules/<modül>` altında; modüller birbirine yalnızca açık `index.ts` üzerinden erişir):
 
 ```
-tenancy      → kiracı, domain, plan, kota, kiracı çözümleme
-identity     → kullanıcı, üyelik, davet, roller, 2FA, magic link
-branding     → tema, token üretimi, kontrast kontrolü
-content      → sayfa, haber, etkinlik, albüm, belge, kategori, etiket
+tenancy      → kiracı, federasyon hiyerarşisi, federasyon üye özetleri (salt okunur), domain, plan, kota, kiracı çözümleme
+identity     → kullanıcı, üyelik, davet, roller (federation_admin dahil), 2FA, magic link
+branding     → tema, şablon registry'si, token üretimi, kontrast kontrolü
+content      → sayfa, haber, etkinlik, albüm, belge, kategori, etiket, federasyon akışı sorguları
 media        → yükleme, görsel varyantları, kota hesabı
 search       → indeksleme, sorgu
 engagement   → iletişim mesajları, abonelik (Faz 2)
@@ -266,6 +267,18 @@ Ek gerekçeler: MIT lisanslı açık kaynak, kendi veritabanımızda çalışır
 ### 6.1 Model
 **Paylaşımlı veritabanı, paylaşımlı şema, `tenant` sütunu** (pool model).
 
+**Kiracı hiyerarşisi (ADR-022):**
+- `tenants` koleksiyonunda `type` (`federation` | `association`) ve `parent` (→ `tenants`) alanları bulunur.
+- Hiyerarşi iki seviyede sabittir: tek federasyon ve ona bağlı dernekler. Bağımsız dernek yoktur.
+- Veritabanı kısıtları migrasyondaki özel SQL ile kurulur:
+  - kısmi benzersiz index: `type = 'federation'` olan en fazla 1 satır,
+  - `CHECK`: dernekte `parent` dolu, federasyonda boş.
+- Federasyon Yöneticisi (`federation_admin` membership rolü) yalnızca federasyon kiracısına üyedir. Üye dernek verisini `modules/tenancy` içindeki salt okunur servislerden alır:
+  - `listFederationMembers(federationTenantId, filters)`
+  - `getFederationMemberSummary(federationTenantId, memberTenantId)`
+- Bu servisler yalnızca önceden hesaplanmış sayaçları ve PRD §6.4 alanlarını döndürür. Admin ekranları (FED-01/02) veriyi `app/api/tenancy/federation-members/route.ts` üzerinden alır. Sıra: kimlik → `isFederationAdmin` → Zod → rate limit.
+- Federasyon akışı: `posts` ve `events` kayıtlarında `distributeToMembers` alanı bulunur. Dernek sitesi `content/queries.ts → getFederationFeed(tenantId, …)` ile okur. Fonksiyon sunucuda şunları yapar: `parent` çözülür, iki flag kontrol edilir, yalnızca yayındaki ve `distributeToMembers = true` olan kayıtlar döndürülür. İçerik kopyalanmaz.
+
 ### 6.2 Kiracı Çözümleme
 ```ts
 // middleware.ts (özet)
@@ -293,6 +306,7 @@ export async function middleware(req: NextRequest) {
 | 4. Depolama | R2 anahtarları `tenants/{tenantId}/...`; internal belgeler yalnızca kısa ömürlü imzalı URL ile |
 | 5. Önbellek | Tüm cache tag ve key'ler `tenant:{id}` önekli |
 | 6. Test | CI'da **izolasyon test paketi**: iki kiracı oluşturulur, A kullanıcısıyla B'nin her koleksiyonuna REST/GraphQL/Local API üzerinden okuma/yazma denemesi → hepsi reddedilmeli |
+| 7. Federasyon sınırı (ADR-022) | Üye dernekler federasyon kullanıcısının kiracı listesine eklenmez. Federasyon yalnızca alan listesi sabit salt okunur servislerden özet okur (`federation.member_viewed` audit). Akış yalnızca federasyon → dernek yönünde. İzolasyon paketi şunları test eder: federasyon yöneticisinin üye koleksiyonlarına erişimi reddedilir, yanıt sözleşmesinde kişisel veri yoktur, A derneği akış yoluyla B'yi göremez, flag'ler kapalıyken akış boştur. Faz 1.5 RLS politikası federasyonun yayındaki `distribute_to_members` satırlarına dernek bağlamında okuma izni verir. |
 
 > RLS'nin Payload ile tam entegrasyonu özel bağlantı yönetimi gerektirir; bu yüzden MVP'de katman 1–2–6 zorunlu, katman 3 Faz 1.5'te public okuma yolu için eklenir (ADR-007).
 
@@ -308,6 +322,20 @@ export function buildThemeCss(theme: Theme): string {
 - Layout'ta `<style>` olarak enjekte edilir; tema değişince `revalidateTag('tenant:{id}:theme')`.
 - Şablon bileşenleri yalnızca token'ları kullanır (`bg-primary`, `text-primary-fg`) → her dernek farklı görünür, kod aynı.
 
+### 6.5 Şablon Kataloğu (ADR-023)
+- **Registry:** `modules/branding/templates/registry.ts` (saf veri). Her şablonun tanımı şunları içerir:
+  - `key`
+  - ad ve açıklama için i18n anahtarları
+  - önizleme görselleri
+  - desteklenen ana sayfa bölümleri
+  - `options` Zod şeması
+  - `status` (`active` | `deprecated`)
+- **Bileşenler:** `components/site/templates/<key>/` altında. Hepsi ortak `TemplateComponents` arayüzünü uygular. Eşleme `components/site/templates/index.ts` içinde tutulur.
+- **Ortak istemci yaprakları:** `components/site/shared/` altında tek kopya: lightbox, takvim, mobil menü, dil seçici, `ConsentEmbed`.
+- **Theme alanları:** `templateKey` (registry'den üretilen select) ve `templateOptions` (JSON, kaydederken şablonun Zod şemasıyla doğrulanır). Eski `homepageLayout` ve `headerStyle` alanları `templateOptions` içindedir.
+- **Render akışı:** RSC page veriyi `queries.ts` ile çeker, `theme.templateKey`'e göre bileşen setini seçer. Desteklenmeyen ana sayfa bölümleri render edilmez, silinmez (BR-TPL-01).
+- **Önbellek:** Şablon veya seçenek değişikliği `tenant:{id}` etiketini yeniler (layout tüm sayfaları etkiler). Canlı önizleme yalnızca yetkili kullanıcıya `draftMode` ile sunulur. Public yanıtlar önbelleklenebilir kalır.
+
 ---
 
 ## 7. Önbellekleme ve İçerik Yayınlama Akışı
@@ -319,6 +347,11 @@ export function buildThemeCss(theme: Theme): string {
 | Upstash Redis (ADR-020) | Host → tenant eşlemesi, tema özetleri | Domain/tema hook'ları |
 
 **Etiket şeması:** `tenant:{id}`, `tenant:{id}:posts`, `tenant:{id}:post:{slug}`, `tenant:{id}:events`, `tenant:{id}:theme`, `tenant:{id}:settings`, `portal:events`.
+
+**Federasyon etiketleri (ADR-022):**
+- `tenant:{federationId}:feed`: Akış içeren tüm dernek sayfaları bu etiketi de taşır. Federasyon akış içeriğini yayınlayınca veya kaldırınca, ya da global flag değişince bu tek etiket yenilenir (≤ 60 sn, BR-FED-05).
+- `tenant:{federationId}:members`: Üye dizini. Bir derneğin adı, logosu, durumu veya domaini değişince yenilenir.
+- Bir dernek kendi `showFederationContent` flag'ini değiştirirse yalnızca o derneğin `posts` ve `events` etiketleri yenilenir.
 
 **Zamanlanmış yayın:** Payload `schedulePublish` işi yayın zamanında çalışır → aynı hook'lar tetiklenir → < 60 sn hedefi sağlanır.
 
@@ -373,8 +406,8 @@ Tarayıcı ──(1) presigned URL iste──► Payload API (kota + MIME + boyu
 | 2FA (TOTP) | `otplib` ile özel uygulama; süper admin/destek için zorunlu; kurtarma kodları |
 | Oturum | HTTP-only, Secure, SameSite=Lax çerez (JWT, kısa ömürlü + yenileme) |
 | Sızdırılmış şifre kontrolü | HaveIBeenPwned k-anonymity API |
-| Roller | `memberships` (kullanıcı ↔ kiracı ↔ rol) + global `isSuperAdmin` / `isSupport` |
-| Yetki kontrolü | Merkezi `access/` modülü: `canPublish(user, tenant)`, `isTenantAdmin(...)` – tüm koleksiyonlar bunu kullanır; her fonksiyon birim testli |
+| Roller | `memberships` (kullanıcı ↔ kiracı ↔ rol; `federation_admin` yalnızca federasyon kiracısında) + global `isSuperAdmin` / `isSupport` |
+| Yetki kontrolü | Merkezi `access/` modülü: `canPublish(user, tenant)`, `isTenantAdmin(...)`, `isFederationAdmin(...)` – tüm koleksiyonlar bunu kullanır; her fonksiyon birim testli |
 | Destek modu | Zaman sınırlı "impersonation" token'ı + audit log + e-posta bildirimi |
 | Faz 2: Google ile giriş | Payload OAuth eklentisi veya Auth.js köprüsü |
 
@@ -445,7 +478,9 @@ dernekhub/
 │     │  ├─ collections/            # Payload koleksiyon config'leri (modüllerden re-export)
 │     │  ├─ access/                 # Merkezi yetki fonksiyonları
 │     │  ├─ jobs/                   # Payload job tanımları
-│     │  ├─ components/site/        # Public şablon bileşenleri (token tabanlı)
+│     │  ├─ components/site/        # Public site bileşenleri (token tabanlı)
+│     │  │  ├─ templates/<key>/     # Katalogdaki her şablon (ADR-023)
+│     │  │  └─ shared/              # Ortak 'use client' yaprakları (lightbox, takvim, menü…)
 │     │  ├─ components/admin/       # Özel admin bileşenleri (tema önizleme, sihirbaz)
 │     │  ├─ i18n/
 │     │  ├─ middleware.ts
@@ -506,9 +541,10 @@ Yerelde kiracılar `dernek-a.dernekhub.localhost:3000` gibi adreslerle test edil
 | Entegrasyon | Vitest + Testcontainers (gerçek Postgres) + Payload Local API | Koleksiyon hook'ları, iş akışları, joblar | Tüm koleksiyonlar |
 | **Kiracı izolasyonu** | Vitest (özel paket) | Her koleksiyon × her endpoint türü × her rol için çapraz kiracı erişim denemeleri | %100 – kırmızıysa merge yok |
 | E2E | Playwright | Onboarding sihirbazı, haber/etkinlik yayınlama, galeri yükleme, public site gezinme, mobil viewport | Kritik akışlar (≈ 20 senaryo) |
-| Erişilebilirlik | `@axe-core/playwright` | Public şablon + admin kritik ekranlar | 0 ciddi ihlal |
-| Performans | Lighthouse CI | Ana sayfa, haber detayı, etkinlik listesi | Perf ≥ 90 |
-| Görsel regresyon (opsiyonel) | Playwright screenshot / Chromatic | 3 düzen × 3 örnek tema | |
+| Şablon kontrastı | Vitest | Her aktif şablon × 8 hazır palet için token kontrastı (BR-TPL-02) | %100 WCAG AA |
+| Erişilebilirlik | `@axe-core/playwright` | Her aktif şablon (temsilci palet setiyle) + admin kritik ekranlar | 0 ciddi ihlal |
+| Performans | Lighthouse CI | Her aktif şablon için ana sayfa, haber detayı, etkinlik listesi | Perf ≥ 90, JS ≤ 120 KB |
+| Görsel regresyon | Playwright screenshot | Her aktif şablon × temsilci palet seti; masaüstü + 375 px (ADR-023) | Şablon aktif olmadan önce zorunlu |
 | Yük testi (Faz 1.5) | k6 | 200 eşzamanlı ziyaretçi, 20 eşzamanlı yükleme | p95 < 500 ms |
 | Güvenlik | Snyk/`pnpm audit`, OWASP ZAP baseline (CI), yıllık pentest | | |
 
@@ -701,7 +737,7 @@ main'e merge
 | ADR-006 | Paylaşımlı DB, `tenant` sütunu (pool model) | Kabul |
 | ADR-007 | İzolasyon: access control + tek veri erişim modülü + CI testleri; RLS Faz 1.5 public okuma yolunda | Kabul |
 | ADR-008 | Host tabanlı kiracı çözümleme (önbellek: ADR-020) | Kabul |
-| ADR-009 | Tailwind v4 + CSS değişkenleriyle tema token'ları | Kabul |
+| ADR-009 | Tailwind v4 + CSS değişkenleriyle tema token'ları ("tek şablon" ifadesi → ADR-023) | Kabul |
 | ADR-010 | Medya: Cloudflare R2 + doğrudan istemci yükleme | Kabul |
 | ADR-011 | Arama: MVP Postgres FTS, Faz 2 Meilisearch | Kabul |
 | ADR-012 | Barındırma: Vercel + Neon; Docker çıkış planı her sürümde doğrulanır | Kabul |
@@ -714,6 +750,8 @@ main'e merge
 | ADR-019 | `exactOptionalPropertyTypes` açık (H1 denemesi başarılı) | Kabul |
 | ADR-020 | Kiracı çözümleme önbelleği: Upstash Redis (Edge Config yerine, CLAUDE.md §2 uyumu) | Önerildi |
 | ADR-021 | Faz 2/3 servisleri (Brevo, DeepL, Stripe, HelloAsso) ADR onayına kadar aday | Önerildi |
+| ADR-022 | Tek federasyon kiracı hiyerarşisi, salt okunur üye erişimi, flag'li içerik akışı | Kabul |
+| ADR-023 | Kodda tanımlı şablon kataloğu (MVP 3–4, Faz 2 en fazla 10) | Kabul |
 
 ADR dosyaları `docs/adr/` altındadır (dizin: `docs/adr/README.md`). ADR şablonu (`docs/adr/000-template.md`): *Bağlam → Karar → Değerlendirilen seçenekler → Sonuçlar → Durum*.
 
@@ -726,7 +764,7 @@ ADR dosyaları `docs/adr/` altındadır (dizin: `docs/adr/README.md`). ADR şabl
 | H1 | Monorepo iskeleti, CI, Docker Compose, Payload + Next.js kurulumu, Neon/Vercel/R2 hesapları, Sentry |
 | H2 | `tenants`, `domains`, `users`, `memberships` koleksiyonları; multi-tenant plugin; middleware kiracı çözümleme; **izolasyon test paketi v1** |
 | H3 | Auth: davet, magic link, kilitleme, süper admin 2FA; access modülü |
-| H4 | Tema token sistemi, public layout, 3 ana sayfa varyantı iskeleti |
+| H4 | Tema token sistemi, şablon registry'si ve `TemplateComponents` arayüzü, public layout, ilk şablon (katalog MVP'de 3–4 şablona tamamlanır, ADR-023) |
 | H5–H6 | Media hattı (presigned upload, işleme job'u, varyantlar, kota) ; Sayfalar + blok editör |
 | H7–H8 | Haberler, etkinlikler (rrule, ics), kategori/etiket, taslak/zamanlama, revalidation |
 | H9 | Albümler + lightbox, belgeler (sürüm, internal, PDF işleme) |

@@ -26,7 +26,8 @@ Kural dili:
 
 ## 1. Proje Bağlamı
 
-- 50+ derneğin tek şablon üzerinden kendi sitelerini yönettiği **çok kiracılı (multi-tenant) SaaS**.
+- **Tek bir federasyona** bağlı 50+ derneğin, tek kod tabanındaki **şablon kataloğundan** (MVP: 3–4, Faz 2: en fazla 10) seçerek kendi sitelerini yönettiği **çok kiracılı (multi-tenant) SaaS** (ADR-022, ADR-023).
+- Federasyon da bir kiracıdır: kendi sitesi vardır ve üye derneklerini salt okunur özetlerle izler. Bağımsız dernek yoktur.
 - Her dernek kendi logosunu, renklerini ve içeriğini yönetir: haber, etkinlik, galeri, belge ve arşiv.
 - Kullanıcılar teknik değildir. **Mobil öncelikli, sade admin deneyimi** zorunludur.
 - Ekip küçüktür (1–3 geliştirici). Bu yüzden her karar **sadelik ve bakım kolaylığı** ölçütüyle verilir.
@@ -97,7 +98,10 @@ components/site (sunum)       ↑ yalnızca veri alır, veri çekmez (RSC page'l
 ## 4. Çok Kiracılık Kuralları
 
 - **MUST:** Kiracıya ait her koleksiyon `tenant` alanına sahiptir ve `plugin-multi-tenant` kapsamına eklenir. Platform düzeyindeki koleksiyonlar (`tenants`, `plans`, `users`, global ayarlar) açıkça "platform" olarak işaretlenir.
-- **MUST:** Her koleksiyonun `access` fonksiyonları `src/access/` içindeki merkezi yardımcılardan gelir: `isSuperAdmin`, `isTenantAdmin`, `isTenantEditor`, `canPublish`, `tenantScoped`. Koleksiyon dosyasında inline yetki mantığı yazılmaz.
+- **MUST:** Her koleksiyonun `access` fonksiyonları `src/access/` içindeki merkezi yardımcılardan gelir: `isSuperAdmin`, `isFederationAdmin`, `isTenantAdmin`, `isTenantEditor`, `canPublish`, `tenantScoped`. Koleksiyon dosyasında inline yetki mantığı yazılmaz.
+- **MUST:** Kiracı hiyerarşisi iki seviyelidir: tek `federation` kiracısı ve ona bağlı `association` kiracıları (`parent`). `parent` istemciden alınmaz, sunucuda atanır (ADR-022, BR-FED-01/02).
+- **MUST:** Federasyon Yöneticisinin üye dernek erişimi yalnızca `isFederationAdmin` ve `modules/tenancy` içindeki salt okunur, alan listesi sabit servisler üzerinden yapılır. Üye dernekler hiçbir kullanıcının kiracı listesine federasyon rolü nedeniyle eklenmez (ADR-022, BR-FED-03).
+- **MUST:** Federasyon içerik akışı yalnızca `modules/content/queries.ts` içindeki `getFederationFeed(tenantId, …)` ile okunur. Akış içeriği dernek kiracısına kopyalanmaz. Görünürlük `federationFeed.enabled` ve `tenant.settings.showFederationContent` flag'lerine bağlıdır (ADR-022, BR-FED-04/05).
 - **MUST:** `create` işlemlerinde `tenant` değeri istemciden gelen değere güvenilerek değil, kullanıcının yetkili olduğu kiracılara göre sunucuda doğrulanır.
 - **MUST:** Önbellek etiketleri `tenant:{id}:...` önekini taşır. Unstable cache key'lerinde `tenantId` bulunur.
 - **MUST:** R2 dosya anahtarları `tenants/{tenantId}/{media|documents|exports}/...` biçimindedir.
@@ -128,7 +132,7 @@ components/site (sunum)       ↑ yalnızca veri alır, veri çekmez (RSC page'l
 | Tip/arayüz | PascalCase, `I` öneki yok | `TenantTheme` |
 | Payload koleksiyon slug | kebab-case, çoğul | `posts`, `board-members` |
 | DB alan adı (Payload) | camelCase | `publishedAt` |
-| Cache tag | `tenant:{id}:{kaynak}[:{slug}]` | `tenant:42:posts` |
+| Cache tag | `tenant:{id}:{kaynak}[:{slug}]` | `tenant:42:posts`, `tenant:1:feed`, `tenant:1:members` |
 | Job adı | `modül.eylem` | `media.process` |
 | Env | UPPER_SNAKE, öneksiz sunucu, `NEXT_PUBLIC_` istemci | `POSTMARK_TOKEN` |
 
@@ -143,6 +147,9 @@ components/site (sunum)       ↑ yalnızca veri alır, veri çekmez (RSC page'l
 
 ### 5.4 Stil ve UI
 - **MUST:** Public şablon bileşenleri **yalnızca tema token'larını** kullanır (`bg-primary`, `text-primary-fg`, `font-heading`, `rounded-[--radius]`). Sabit HEX renk yazılmaz.
+- **MUST:** Public şablonlar `components/site/templates/<key>/` altında yaşar, ortak `TemplateComponents` arayüzünü uygular ve `modules/branding/templates/registry.ts` içinde kayıtlıdır (ADR-023).
+- **MUST:** Etkileşimli (`'use client'`) site bileşenleri `components/site/shared/` altında tek kopyadır. Şablonlar bunları yalnızca sarar.
+- **MUST NOT:** Şablona özel içerik alanı veya koleksiyon eklenmez. Kiracıya özel şablon yazılmaz.
 - **MUST:** shadcn/ui bileşenleri `packages/ui` içinde tutulur. Aynı bileşenin ikinci bir kopyası açılmaz.
 - **MUST:** Görseller `next/image` + proje loader'ı ile kullanılır. `alt` zorunludur.
 - **MUST:** Her etkileşimli öğe klavye ile erişilebilir olur ve görünür bir odak durumu taşır.
@@ -199,6 +206,7 @@ components/site (sunum)       ↑ yalnızca veri alır, veri çekmez (RSC page'l
 | Yayın → public görünürlük | ≤ 60 sn |
 | Arama yanıtı | ≤ 300 ms |
 
+- **MUST:** Yukarıdaki bütçeler katalogdaki **her aktif şablon için ayrı** ölçülür. Bütçeyi karşılamayan şablon `active` yapılmaz (ADR-023, BR-TPL-02).
 - **MUST:** Public sayfalar önbelleklenebilir olur (ISR + `revalidateTag`). Public sayfada `cache: 'no-store'` veya `dynamic = 'force-dynamic'` kullanmak ADR gerektirir.
 - **MUST:** İçerik değiştiren her hook ilgili `tenant:{id}:...` etiketlerini yeniler.
 - **MUST:** Ağır işler (görsel/PDF işleme, toplu e-posta, indeksleme, export) istek döngüsünde değil, **Payload Jobs** ile yapılır.
@@ -268,7 +276,8 @@ Bir iş **ancak şu koşulların tamamı sağlandığında "bitti" sayılır:**
 ## 14. Yasaklar Listesi (özet)
 
 - ❌ Tenant filtresi olmayan sorgu, cache, dosya yolu
-- ❌ Dernek adına/slug'ına göre `if` blokları
+- ❌ Dernek adına/slug'ına göre `if` blokları, kiracıya özel şablon
+- ❌ Üye dernekleri federasyon kullanıcısının kiracı listesine eklemek
 - ❌ Bölüm 2 dışı framework, UI kütüphanesi, ORM, veritabanı
 - ❌ Ayrı backend, mikroservis, ikinci deploy
 - ❌ `any`, `@ts-ignore`, boş `catch`, prod `console.log`
