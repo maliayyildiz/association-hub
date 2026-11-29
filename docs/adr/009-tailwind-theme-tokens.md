@@ -22,3 +22,6 @@ Tailwind CSS v4 (CSS-first config) + shadcn/ui (`packages/ui`) + lucide-react ku
 
 ## Sonuçlar
 - Tema değişince `revalidateTag('tenant:{id}:theme')`. WCAG AA kontrast kontrolü `branding` modülünde yapılır.
+
+## Durum notları
+- 2026-11-29: Bağlamdaki "tek şablon" varsayımı [ADR-023](023-template-catalog.md) (şablon kataloğu, Kabul) ile değişti. Token, Tailwind ve self-host font kararları aynen geçerlidir. Bileşenler artık katalogdaki birden fazla şablon tarafından paylaşılır.
